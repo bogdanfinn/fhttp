@@ -1120,16 +1120,18 @@ func testTransportRejectsInvalidHeaders(t *testing.T, h2 bool) {
 	tests := []struct {
 		key, val string
 		ok       bool
+		sent     bool // Botanica: a Key that isn't a token still goes out, whatever the server makes of it
 	}{
-		{"Foo", "capital-Key", true}, // verify h2 allows capital keys
-		{"Foo", "foo\x00bar", false}, // \x00 byte in value not allowed
-		{"Foo", "two\nlines", false}, // \n byte in value not allowed
-		{"bogus\nKey", "v", false},   // \n byte also not allowed in Key
-		{"A space", "v", false},      // spaces in keys not allowed
-		{"имя", "v", false},          // Key must be ascii
-		{"name", "валю", true},       // value may be non-ascii
-		{"", "v", false},             // Key must be non-empty
-		{"k", "", true},              // value may be empty
+		{"Foo", "capital-Key", true, false}, // verify h2 allows capital keys
+		{"Foo", "foo\x00bar", false, false}, // \x00 byte in value not allowed
+		{"Foo", "two\nlines", false, false}, // \n byte in value not allowed
+		{"bogus\nKey", "v", false, false},   // \n byte also not allowed in Key
+		{"A space", "v", false, false},      // spaces in keys not allowed
+		{"имя", "v", false, true},           // Botanica: a non-ascii Key is sent
+		{"session_ctx:", "v", false, true},  // Botanica: as is a Key ending in a colon
+		{"name", "валю", true, false},       // value may be non-ascii
+		{"", "v", false, false},             // Key must be non-empty
+		{"k", "", true, false},              // value may be empty
 	}
 	for _, tt := range tests {
 		dialedc := make(chan bool, 1)
@@ -1152,7 +1154,11 @@ func testTransportRejectsInvalidHeaders(t *testing.T, h2 bool) {
 		default:
 		}
 
-		if !tt.ok && dialed {
+		if tt.sent {
+			if !dialed {
+				t.Errorf("For Key %q, value %q, transport failed locally: %v", tt.key, tt.val, err)
+			}
+		} else if !tt.ok && dialed {
 			t.Errorf("For Key %q, value %q, transport dialed. Expected local failure. Response was: (%v, %v)\nServer replied with: %s", tt.key, tt.val, res, err, body)
 		} else if (err == nil) != tt.ok {
 			t.Errorf("For Key %q, value %q; got err = %v; want ok=%v", tt.key, tt.val, err, tt.ok)

@@ -1760,7 +1760,11 @@ func (cc *ClientConn) encodeHeaders(req *http.Request, addGzipHeader bool, trail
 				continue
 			}
 
-			return nil, fmt.Errorf("invalid HTTP header name %q", k)
+			// Botanica: a name goes out as given, token or not (e.g. a trailing colon), unless it could break the
+			// header block
+			if !http.SendableHeaderName(k) {
+				return nil, fmt.Errorf("invalid HTTP header name %q", k)
+			}
 		}
 		for _, v := range vv {
 			if !httpguts.ValidHeaderFieldValue(v) {
@@ -1846,18 +1850,41 @@ func (cc *ClientConn) encodeHeaders(req *http.Request, addGzipHeader bool, trail
 		// Formats and writes headers with f function
 		var didUA bool
 		var kvs []http.HeaderKeyValues
+		// Botanica: a name the order lists more than once sends its values one per place, in turn (an app may add a
+		// header twice: Schwab's ui_config sends user-agent first and fifth)
+		order := make(map[string]int)
+		places := make(map[string][]int)
 
 		if headerOrder, ok := hdrs[http.HeaderOrderKey]; ok {
-			order := make(map[string]int)
 			for i, v := range headerOrder {
-				order[v] = i
+				if _, listed := order[v]; !listed {
+					order[v] = i
+				}
+				places[v] = append(places[v], i)
 			}
 			kvs, _ = hdrs.SortedKeyValuesBy(order, make(map[string]bool))
 		} else {
 			kvs, _ = hdrs.SortedKeyValues(make(map[string]bool))
 		}
 
+		type laterValue struct {
+			place       int
+			name, value string
+		}
+		var later []laterValue
+		sendLaterBefore := func(place int) {
+			for len(later) > 0 && later[0].place < place {
+				f(later[0].name, later[0].value)
+				later = later[1:]
+			}
+		}
+
 		for _, kv := range kvs {
+			place, ordered := order[strings.ToLower(kv.Key)]
+			if !ordered {
+				place = math.MaxInt
+			}
+			sendLaterBefore(place)
 			if len(kv.Values) == 0 {
 				// feat: skip empty headers
 				// for skip auto headers
@@ -1875,37 +1902,13 @@ func (cc *ClientConn) encodeHeaders(req *http.Request, addGzipHeader bool, trail
 				// fields. We have already checked if any
 				// are error-worthy so just ignore the rest.
 				continue
-			} else if strings.EqualFold(kv.Key, "cookie") {
-				// Per 8.1.2.5 To allow for better compression efficiency, the
-				// Cookie header field MAY be split into separate header fields,
-				// each with one or more cookie-pairs.
-				for _, v := range kv.Values {
-					for {
-						p := strings.IndexByte(v, ';')
-						if p < 0 {
-							break
-						}
-						f("cookie", v[:p])
-						p++
-						// strip space after semicolon if any.
-						for p+1 <= len(v) && v[p] == ' ' {
-							p++
-						}
-						v = v[p:]
-					}
-					if len(v) > 0 {
-						f("cookie", v)
-					}
-				}
-
-				continue
 			} else if strings.EqualFold(kv.Key, "user-agent") {
 				// Match Go's http1 behavior: at most one
 				// User-Agent. If set to nil or empty string,
 				// then omit it. Otherwise if not mentioned,
 				// include the default (below).
 				didUA = true
-				if len(kv.Values) > 1 {
+				if len(kv.Values) > 1 && len(places["user-agent"]) < 2 {
 					kv.Values = kv.Values[:1]
 				}
 
@@ -1914,10 +1917,19 @@ func (cc *ClientConn) encodeHeaders(req *http.Request, addGzipHeader bool, trail
 				}
 			}
 
-			for _, v := range kv.Values {
+			values := kv.Values
+			if p := places[strings.ToLower(kv.Key)]; len(p) > 1 && len(values) > 1 {
+				for i, v := range values[1:] {
+					later = append(later, laterValue{p[min(i+1, len(p)-1)], kv.Key, v})
+				}
+				sort.SliceStable(later, func(i, j int) bool { return later[i].place < later[j].place })
+				values = values[:1]
+			}
+			for _, v := range values {
 				f(kv.Key, v)
 			}
 		}
+		sendLaterBefore(math.MaxInt)
 
 		if !didUA {
 			f("user-agent", defaultUserAgent)
@@ -2477,43 +2489,35 @@ func (b transportResponseBody) Read(p []byte) (n int, err error) {
 
 	var connAdd, streamAdd int32
 
-	// Check the conn-level first, before the stream-level.
-	// Use dynamic connFlow logic
-	if v := cc.inflow.available(); v < int32(cc.connFlow/2) {
-		connAdd = int32(cc.connFlow) - v
+	// Botanica: acknowledge the way OkHttp does, by what is outstanding: the connection once half the window we
+	// advertised has come in unacknowledged, a stream once half its own window has been read
+	advertised := int32(cc.connFlow) + initialWindowSize
+	if v := cc.inflow.available(); advertised-v >= advertised/2 {
+		connAdd = advertised - v
 		cc.inflow.add(connAdd)
 	}
 
 	if err == nil {
 		// Consider any buffered body data (read from the conn but not
 		// consumed by the client) when computing flow control for this
-		// stream.
+		// stream. Its own window (n, not available()): a low connection
+		// window leaves the stream's credit as it is
+		unsent := int(cc.streamFlow) - int(cs.inflow.n) - cs.bufPipe.Len()
 
-		// Use dynamic streamFlow logic
-		unsent := int(cc.streamFlow) - int(cs.inflow.available()) - cs.bufPipe.Len()
-
-		// ------------------------------------------------------------------
-		// FIX: Adaptive Logic
-		// ------------------------------------------------------------------
 		const aggressiveThreshold = 16384 // 16KB
 
-		// Check if the configured initial window is small (e.g. Firefox's 128KB or 65KB).
-		// If so, we need to be aggressive with updates.
-		isSmallWindow := cc.initialWindowSize < 1048576 // < 1MB
+		// A small window of ours (e.g. Firefox's 128KB or 65KB) needs
+		// aggressive updates
+		isSmallWindow := cc.streamFlow < 1048576 // < 1MB
 
 		if isSmallWindow {
 			if unsent > aggressiveThreshold {
 				streamAdd = int32(unsent)
 				cs.inflow.add(streamAdd)
 			}
-		} else {
-			// Fallback to standard behavior for large windows (Chrome/Default).
-			// FIX: Replaced transportDefaultStreamFlow constant with cc.streamFlow.
-			// This ensures correct behavior if a user sets a custom Large window (e.g. 6MB).
-			if unsent > transportDefaultStreamMinRefresh && unsent > int(cc.streamFlow)/2 {
-				streamAdd = int32(unsent)
-				cs.inflow.add(streamAdd)
-			}
+		} else if unsent >= int(cc.streamFlow)/2 {
+			streamAdd = int32(unsent)
+			cs.inflow.add(streamAdd)
 		}
 	}
 

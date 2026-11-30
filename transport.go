@@ -522,8 +522,12 @@ func (t *Transport) roundTrip(req *Request) (*Response, error) {
 				if k == HeaderOrderKey || k == PHeaderOrderKey {
 					continue
 				}
-				req.closeBody()
-				return nil, fmt.Errorf("net/http: invalid header field name %q", k)
+				// Botanica: a name goes out as given, token or not (e.g. a trailing colon), unless it could break the
+				// header block
+				if !SendableHeaderName(k) {
+					req.closeBody()
+					return nil, fmt.Errorf("net/http: invalid header field name %q", k)
+				}
 			}
 			for _, v := range vv {
 				if !httpguts.ValidHeaderFieldValue(v) {

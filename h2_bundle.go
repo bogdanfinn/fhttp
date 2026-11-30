@@ -8707,7 +8707,11 @@ func (cc *http2ClientConn) encodeHeaders(req *Request, addGzipHeader bool, trail
 				continue
 			}
 
-			return nil, fmt.Errorf("invalid HTTP header name %q", k)
+			// Botanica: a name goes out as given, token or not (e.g. a trailing colon), unless it could break the
+			// header block
+			if !SendableHeaderName(k) {
+				return nil, fmt.Errorf("invalid HTTP header name %q", k)
+			}
 		}
 		for _, v := range vv {
 			if !httpguts.ValidHeaderFieldValue(v) {

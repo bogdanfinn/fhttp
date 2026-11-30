@@ -41,6 +41,13 @@ const HeaderOrderKey = "Header-Order:"
 // Valid fields are :authority, :method, :path, :scheme
 const PHeaderOrderKey = "PHeader-Order:"
 
+// SendableHeaderName reports whether a request header name can go out as given (Botanica): apps send names that aren't
+// tokens, such as one ending in a colon, but none may be empty or hold whitespace or a control byte, which would break
+// the header block
+func SendableHeaderName(name string) bool {
+	return name != "" && strings.IndexFunc(name, func(r rune) bool { return r <= ' ' || r == 0x7f }) < 0
+}
+
 // Add adds the Key, value pair to the header.
 // It appends to any existing Values associated with Key.
 // The Key is case insensitive; it is canonicalized by

@@ -6089,10 +6089,10 @@ func TestTransportClosesBodyOnInvalidRequests(t *testing.T) {
 			wantErr: "nil Request.URL",
 		},
 		{
-			name: "invalid header Key",
+			name: "empty header Key",
 			req: &Request{
 				Method: "GET",
-				Header: Header{"💡": {"emoji"}},
+				Header: Header{"": {"empty"}},
 				URL:    u,
 			},
 			wantErr: "invalid header field name",

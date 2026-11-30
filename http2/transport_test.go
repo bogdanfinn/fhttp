@@ -1805,7 +1805,8 @@ func TestTransportChecksResponseHeaderListSize(t *testing.T) {
 	ct.run()
 }
 
-func TestTransportCookieHeaderSplit(t *testing.T) {
+// Botanica: each Cookie value goes out as one field, as given (no RFC 7540 8.1.2.5 split), as OkHttp sends it
+func TestTransportCookieHeaderSentAsGiven(t *testing.T) {
 	ct := newClientTester(t)
 	ct.client = func() error {
 		req, _ := http.NewRequest("GET", "https://dummy.tld/", nil)
@@ -1830,7 +1831,7 @@ func TestTransportCookieHeaderSplit(t *testing.T) {
 					return err
 				}
 				got := []string{}
-				want := []string{"a=b", "c=d", "e=f", "e=f", "g=h", "i=j"}
+				want := []string{"a=b;c=d;  e=f;", "e=f;g=h; ", "i=j"}
 				for _, hf := range hfs {
 					if hf.Name == "cookie" {
 						got = append(got, hf.Value)
@@ -2337,6 +2338,7 @@ func TestTransportFailsOnInvalidHeaders(t *testing.T) {
 	tests := [...]struct {
 		h       http.Header
 		wantErr string
+		sent    bool // Botanica: the transport sends any non-empty name
 	}{
 		0: {
 			h:       http.Header{"with space": {"foo"}},
@@ -2347,8 +2349,8 @@ func TestTransportFailsOnInvalidHeaders(t *testing.T) {
 			wantErr: "", // okay
 		},
 		2: {
-			h:       http.Header{"имя": {"Brad"}},
-			wantErr: `invalid HTTP header name "имя"`,
+			h:    http.Header{"имя": {"Brad"}},
+			sent: true,
 		},
 		3: {
 			h:       http.Header{"foo": {"foo\x01bar"}},
@@ -2363,6 +2365,15 @@ func TestTransportFailsOnInvalidHeaders(t *testing.T) {
 		req, _ := http.NewRequest("GET", st.ts.URL, nil)
 		req.Header = tt.h
 		res, err := tr.RoundTrip(req)
+		if tt.sent {
+			if strings.Contains(fmt.Sprint(err), "invalid HTTP header name") {
+				t.Errorf("case %d: error = %v; want the header sent", i, err)
+			}
+			if err == nil {
+				res.Body.Close()
+			}
+			continue
+		}
 		var bad bool
 		if tt.wantErr == "" {
 			if err != nil {
@@ -4891,7 +4902,7 @@ func TestClientConnEncodeHeadersOrder(t *testing.T) {
 			},
 		},
 		{
-			name: "both order keys, with cookie splitting and content length",
+			name: "both order keys, with cookie and content length",
 			header: http.Header{
 				"Cookie":             {"a=1; b=2;c=3"},
 				"User-Agent":         {"ua"},
@@ -4903,9 +4914,25 @@ func TestClientConnEncodeHeadersOrder(t *testing.T) {
 			contentLength: 7,
 			want: []string{
 				":method: POST", ":authority: www.example.org", ":scheme: https", ":path: /p",
-				"user-agent: ua", "cookie: a=1", "cookie: b=2", "cookie: c=3",
+				"user-agent: ua", "cookie: a=1; b=2;c=3",
 				"content-type: application/json",
 				"content-length: 7",
+			},
+		},
+		{
+			// Botanica: a name the order lists twice sends a value at each place
+			name: "a name listed twice sends one value per place",
+			header: http.Header{
+				"User-Agent":         {"ua1", "ua2"},
+				"X-A":                {"a"},
+				"X-B":                {"b"},
+				http.HeaderOrderKey:  {"user-agent", "x-a", "user-agent", "x-b"},
+				http.PHeaderOrderKey: {":method", ":authority", ":scheme", ":path"},
+			},
+			contentLength: -1,
+			want: []string{
+				":method: GET", ":authority: www.example.org", ":scheme: https", ":path: /p",
+				"user-agent: ua1", "x-a: a", "user-agent: ua2", "x-b: b",
 			},
 		},
 		{
