@@ -154,6 +154,11 @@ type Transport struct {
 	// waiting for their turn.
 	StrictMaxConcurrentStreams bool
 
+	// CaptureRawResponseHeaders, if true, fills Response.RawHeaders with
+	// the response's regular header fields in the order received. HTTP/2
+	// sends names in lowercase, so that is the case recorded.
+	CaptureRawResponseHeaders bool
+
 	// t1, if non-nil, is the standard library Transport using
 	// this transport. Its settings are used (but not its
 	// RoundTrip method, etc).
@@ -2319,6 +2324,12 @@ func (rl *clientConnReadLoop) handleResponse(cs *clientStream, f *MetaHeadersFra
 		Header:     header,
 		StatusCode: statusCode,
 		Status:     status + " " + http.StatusText(statusCode),
+	}
+	if rl.cc.t.CaptureRawResponseHeaders {
+		res.RawHeaders = make([]http.RawHeader, 0, len(regularFields))
+		for _, hf := range regularFields {
+			res.RawHeaders = append(res.RawHeaders, http.RawHeader{Name: hf.Name, Value: hf.Value})
+		}
 	}
 	for _, hf := range regularFields {
 		key := http.CanonicalHeaderKey(hf.Name)

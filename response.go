@@ -120,6 +120,14 @@ type Response struct {
 	// The pointer is shared between responses and should not be
 	// modified.
 	TLS *tls.ConnectionState
+
+	// RawHeaders holds the response header fields as they arrived: names
+	// in their original case, in wire order, one entry per field line.
+	// It is only filled when the Transport asks for it
+	// (Transport.CaptureRawResponseHeaders, or the http2 Transport's
+	// field of the same name) and is nil otherwise. Header is filled as
+	// usual either way, so Header.Get keeps working.
+	RawHeaders []RawHeader
 }
 
 // Cookies parses and returns the cookies set in the Set-Cookie headers.
@@ -153,6 +161,10 @@ func (r *Response) Location() (*url.URL, error) {
 // After that call, clients can inspect resp.Trailer to find Key/value
 // pairs included in the response trailer.
 func ReadResponse(r *bufio.Reader, req *Request) (*Response, error) {
+	return readResponse(r, req, readHeaderOpts{})
+}
+
+func readResponse(r *bufio.Reader, req *Request, opts readHeaderOpts) (*Response, error) {
 	tp := textproto.NewReader(r)
 	resp := &Response{
 		Request: req,
@@ -189,14 +201,13 @@ func ReadResponse(r *bufio.Reader, req *Request) (*Response, error) {
 	}
 
 	// Parse the response headers.
-	mimeHeader, err := tp.ReadMIMEHeader()
+	resp.Header, resp.RawHeaders, err = readResponseHeader(tp, opts)
 	if err != nil {
 		if err == io.EOF {
 			err = io.ErrUnexpectedEOF
 		}
 		return nil, err
 	}
-	resp.Header = Header(mimeHeader)
 
 	fixPragmaCacheControl(resp.Header)
 
