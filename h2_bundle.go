@@ -9511,12 +9511,12 @@ func (rl *http2clientConnReadLoop) processData(f *http2DataFrame) error {
 		// we canceled, but not things which were closed normally
 		// by the peer? Tough without accumulating too much state.
 
-		// But at least return their flow control:
+		// But at least return their flow control. These bytes were
+		// never taken from cc.inflow (only a known stream's take does
+		// that), so hand them back to the peer without adding them
+		// to cc.inflow; adding them would let it drift above the real
+		// connection window.
 		if f.Length > 0 {
-			cc.mu.Lock()
-			cc.inflow.add(int32(f.Length))
-			cc.mu.Unlock()
-
 			cc.wmu.Lock()
 			cc.fr.WriteWindowUpdate(0, uint32(f.Length))
 			cc.bw.Flush()
