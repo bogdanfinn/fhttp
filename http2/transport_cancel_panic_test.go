@@ -99,6 +99,9 @@ func (panicWriter) Write([]byte) (int, error) { panic("hpack: forced encoder pan
 // new requests, since its HPACK state no longer matches the peer's.
 func TestClientConnEncodeHeadersPanicReleasesConn(t *testing.T) {
 	ct := newClientTester(t)
+	// The broken connection shuts down right away; the server has to finish its
+	// greeting first, or writing it fails with a broken pipe.
+	greeted := make(chan struct{})
 	ct.client = func() error {
 		cc, err := ct.tr.NewClientConn(ct.cc)
 		if err != nil {
@@ -108,6 +111,7 @@ func TestClientConnEncodeHeadersPanicReleasesConn(t *testing.T) {
 		cc.henc = hpack.NewEncoder(panicWriter{})
 		cc.mu.Unlock()
 
+		<-greeted
 		req, _ := http.NewRequest("GET", "https://dummy.tld/", nil)
 		done := make(chan error, 1)
 		go func() {
@@ -122,10 +126,19 @@ func TestClientConnEncodeHeadersPanicReleasesConn(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			return errors.New("RoundTrip did not return after the encoder panicked")
 		}
-		if !cc.mu.TryLock() {
+		// Shutdown runs in its own goroutine and takes cc.mu briefly, so wait for
+		// the lock instead of expecting it to be free right now.
+		locked := make(chan struct{})
+		go func() {
+			cc.mu.Lock()
+			close(locked)
+		}()
+		select {
+		case <-locked:
+			cc.mu.Unlock()
+		case <-time.After(5 * time.Second):
 			return errors.New("cc.mu still held after the encoder panicked")
 		}
-		cc.mu.Unlock()
 		if cc.CanTakeNewRequest() {
 			return errors.New("connection still takes new requests after the encoder panicked")
 		}
@@ -134,6 +147,7 @@ func TestClientConnEncodeHeadersPanicReleasesConn(t *testing.T) {
 	}
 	ct.server = func() error {
 		ct.greet()
+		close(greeted)
 		for {
 			if _, err := ct.fr.ReadFrame(); err != nil {
 				return nil
