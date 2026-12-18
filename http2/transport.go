@@ -2499,7 +2499,10 @@ func (b transportResponseBody) Read(p []byte) (n int, err error) {
 
 		// Check if the configured initial window is small (e.g. Firefox's 128KB or 65KB).
 		// If so, we need to be aggressive with updates.
-		isSmallWindow := cc.initialWindowSize < 1048576 // < 1MB
+		//
+		// This is about the window we advertised, cc.streamFlow. The similarly
+		// named cc.initialWindowSize is the peer's: it limits what we send.
+		isSmallWindow := cc.streamFlow < 1048576 // < 1MB
 
 		if isSmallWindow {
 			if unsent > aggressiveThreshold {
