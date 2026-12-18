@@ -291,6 +291,19 @@ type Transport struct {
 	// To use a custom dialer or TLS config and still attempt HTTP/2
 	// upgrades, set this to true.
 	ForceAttemptHTTP2 bool
+
+	// LenientResponseHeaders, if true, makes HTTP/1.x responses skip
+	// header lines that are malformed (for example a name with
+	// characters not allowed in a header name) instead of failing the
+	// response with "malformed MIME header line". Responses read over
+	// HTTP/2 are not affected.
+	LenientResponseHeaders bool
+
+	// CaptureRawResponseHeaders, if true, fills Response.RawHeaders on
+	// HTTP/1.x responses with the header fields as received: original
+	// case, wire order. For HTTP/2 set the field of the same name on the
+	// http2 Transport.
+	CaptureRawResponseHeaders bool
 }
 
 // A cancelKey is the Key of the reqCanceler map.
@@ -340,6 +353,9 @@ func (t *Transport) Clone() *Transport {
 		ReadBufferSize:         t.ReadBufferSize,
 		PseudoHeaderOrder:      slices.Clone(t.PseudoHeaderOrder),
 		ConnectionFlow:         t.ConnectionFlow,
+
+		LenientResponseHeaders:    t.LenientResponseHeaders,
+		CaptureRawResponseHeaders: t.CaptureRawResponseHeaders,
 	}
 	if t.TLSClientConfig != nil {
 		t2.TLSClientConfig = t.TLSClientConfig.Clone()
@@ -2277,7 +2293,7 @@ func (pc *persistConn) readResponse(rc requestAndChan, trace *httptrace.ClientTr
 
 	continueCh := rc.continueCh
 	for {
-		resp, err = ReadResponse(pc.br, rc.req)
+		resp, err = readResponse(pc.br, rc.req, readHeaderOpts{lenient: pc.t.LenientResponseHeaders, capture: pc.t.CaptureRawResponseHeaders})
 		if err != nil {
 			return
 		}
