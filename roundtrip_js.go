@@ -44,7 +44,9 @@ var useFakeNetwork = js.Global().Get("fetch").IsUndefined()
 
 // RoundTrip implements the RoundTripper interface using the WHATWG Fetch API.
 func (t *Transport) RoundTrip(req *Request) (*Response, error) {
-	if useFakeNetwork {
+	// A transport with its own dialer owns the connection, as in Go's net/http since Go 1.18: fetch() would
+	// ignore the dialer and send the request over the runtime's own TCP and TLS stack instead.
+	if useFakeNetwork || t.Dial != nil || t.DialContext != nil || t.DialTLS != nil || t.DialTLSContext != nil {
 		return t.roundTrip(req)
 	}
 
