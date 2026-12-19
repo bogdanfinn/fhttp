@@ -232,6 +232,66 @@ func (j *Jar) cookies(u *url.URL, now time.Time) (cookies []*http.Cookie) {
 	return cookies
 }
 
+// GetAllCookies returns every cookie in the jar that has not expired, grouped
+// by the host it belongs to. Cookies only returns the ones that match a single
+// URL; this is for saving a jar and restoring it later.
+//
+// Domain is set only on cookies that were set with a Domain attribute, and
+// Expires only on cookies that have an expiry. Passing a group to SetCookies
+// with an https URL for its host therefore stores the same cookies again,
+// including which of them are host-only. Within a group the cookies are in the
+// order they were created; the order between groups is not kept.
+func (j *Jar) GetAllCookies() map[string][]*http.Cookie {
+	return j.getAllCookies(time.Now())
+}
+
+// getAllCookies is like GetAllCookies but takes the current time as a
+// parameter.
+func (j *Jar) getAllCookies(now time.Time) map[string][]*http.Cookie {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	var selected []entry
+	for _, submap := range j.entries {
+		for _, e := range submap {
+			if e.Persistent && !e.Expires.After(now) {
+				continue
+			}
+			selected = append(selected, e)
+		}
+	}
+	sort.Slice(selected, func(i, j int) bool {
+		return selected[i].seqNum < selected[j].seqNum
+	})
+
+	all := make(map[string][]*http.Cookie)
+	for _, e := range selected {
+		c := &http.Cookie{
+			Name:     e.Name,
+			Value:    e.Value,
+			Path:     e.Path,
+			Secure:   e.Secure,
+			HttpOnly: e.HttpOnly,
+		}
+		if !e.HostOnly {
+			c.Domain = e.Domain
+		}
+		if e.Persistent {
+			c.Expires = e.Expires
+		}
+		switch e.SameSite {
+		case "SameSite":
+			c.SameSite = http.SameSiteDefaultMode
+		case "SameSite=Strict":
+			c.SameSite = http.SameSiteStrictMode
+		case "SameSite=Lax":
+			c.SameSite = http.SameSiteLaxMode
+		}
+		all[e.Domain] = append(all[e.Domain], c)
+	}
+	return all
+}
+
 // SetCookies implements the SetCookies method of the http.CookieJar interface.
 //
 // It does nothing if the URL's scheme is not HTTP or HTTPS.
