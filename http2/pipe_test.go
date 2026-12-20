@@ -140,3 +140,30 @@ func TestPipeBreakWithError(t *testing.T) {
 		t.Errorf("Read() after close\ngot %v, nil\nwant 0, not nil", n)
 	}
 }
+
+func TestPipeSetBuffer(t *testing.T) {
+	var p pipe
+	buf := new(bytes.Buffer)
+	p.setBuffer(buf)
+	if p.b != buf {
+		t.Fatalf("setBuffer on open pipe did not set buffer")
+	}
+
+	var closed pipe
+	cause := errors.New("closed")
+	closed.CloseWithError(cause)
+	closed.setBuffer(new(bytes.Buffer))
+	if closed.b != nil {
+		t.Fatalf("setBuffer on closed pipe should be a no-op")
+	}
+	if closed.Err() != cause {
+		t.Fatalf("closed pipe Err() = %v, want %v", closed.Err(), cause)
+	}
+
+	var broken pipe
+	broken.BreakWithError(cause)
+	broken.setBuffer(new(bytes.Buffer))
+	if broken.b != nil {
+		t.Fatalf("setBuffer on broken pipe should be a no-op")
+	}
+}
